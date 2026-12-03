@@ -119,21 +119,31 @@ async def chat(payload: ChatRequest):
         messages.append({"role": item.role, "content": item.content[:4000]})
     messages.append({"role": "user", "content": payload.message})
     try:
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.post(
-                f"{API_BASE}/chat/completions",
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "QuestTAG/1.0"},
-                json={
-                    "model": MODEL,
-                    "messages": messages,
-                    "temperature": 0.35,
-                    "max_tokens": 700,
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-            answer = data["choices"][0]["message"]["content"]
-            return {"reply": answer, "model": data.get("model", MODEL)}
+        timeout = httpx.Timeout(85.0, connect=15.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            # Access tokens normally live for 30 minutes. If GigaChat rejects a
+            # cached token early, obtain a fresh one and retry once.
+            for attempt in range(2):
+                response = await client.post(
+                    f"{API_BASE}/chat/completions",
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "QuestTAG/1.0"},
+                    json={
+                        "model": MODEL,
+                        "messages": messages,
+                        "temperature": 0.35,
+                        "max_tokens": 700,
+                    },
+                )
+                if response.status_code == 401 and attempt == 0:
+                    _token = None
+                    _token_expires = 0
+                    token = await get_access_token()
+                    continue
+                response.raise_for_status()
+                data = response.json()
+                answer = data["choices"][0]["message"]["content"]
+                return {"reply": answer, "model": data.get("model", MODEL)}
+            raise HTTPException(status_code=502, detail="Не удалось обновить авторизацию GigaChat.")
     except httpx.HTTPStatusError as exc:
         status = exc.response.status_code
         logging.error(

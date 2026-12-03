@@ -139,27 +139,121 @@ document.querySelector('#booking-form').addEventListener('submit',e=>{
 
 const chat=document.querySelector('#chat-messages');
 const chatHistory=[];
+const wait=(ms)=>new Promise(resolve=>setTimeout(resolve,ms));
+
 function addMessage(text,who){
- const d=document.createElement('div');d.className='message '+who;d.textContent=text;chat.appendChild(d);chat.scrollTop=chat.scrollHeight;
+ const d=document.createElement('div');
+ d.className='message '+who;
+ d.textContent=text;
+ chat.appendChild(d);
+ chat.scrollTop=chat.scrollHeight;
 }
+
+async function waitForBackend(base,pending){
+ const deadline=Date.now()+90000;
+ let attempt=0;
+ let lastIssue='Сервер пока не отвечает.';
+ while(Date.now()<deadline){
+  attempt+=1;
+  pending.textContent=attempt===1
+   ?'Проверяю соединение с сервером консультанта…'
+   :'Сервер запускается после простоя. Ожидаю подключения…';
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),8000);
+  try{
+   const response=await fetch(base+'/health',{method:'GET',cache:'no-store',signal:controller.signal});
+   if(response.ok){
+    const status=await response.json();
+    if(status&&status.ok&&status.configured)return;
+    if(status&&status.ok&&!status.configured){
+     throw new Error('Сервер запущен, но ключ GigaChat не настроен в Render.');
+    }
+    lastIssue='Сервер ответил, но ещё не готов принимать запросы.';
+   }else{
+    lastIssue='Сервер запускается (HTTP '+response.status+').';
+   }
+  }catch(error){
+   if(error&&error.message&&error.message.indexOf('ключ GigaChat')>=0)throw error;
+   lastIssue='Сервер ещё запускается или временно недоступен.';
+  }finally{
+   clearTimeout(timeout);
+  }
+  pending.textContent='Сервер может запускаться около минуты. Повторная проверка…';
+  await wait(3500);
+ }
+ throw new Error(lastIssue+' Попробуйте отправить сообщение ещё раз через минуту.');
+}
+
 async function sendChat(question){
- const q=question.trim();if(!q)return;
+ const q=question.trim();
+ if(!q)return;
+ const send=document.querySelector('#chat-form button');
+ const input=document.querySelector('#chat-text');
+ if(send.disabled)return;
  addMessage(q,'user');
- const send=document.querySelector('#chat-form button');send.disabled=true;
- const pending=document.createElement('div');pending.className='message bot typing';pending.textContent='Готовлю ответ…';chat.appendChild(pending);chat.scrollTop=chat.scrollHeight;
+ send.disabled=true;
+ input.disabled=true;
+ const pending=document.createElement('div');
+ pending.className='message bot typing';
+ pending.textContent='Подключаюсь к консультанту…';
+ chat.appendChild(pending);
+ chat.scrollTop=chat.scrollHeight;
  try{
   const base=(window.QUESTTAG_API_URL||'').replace(/\/$/,'');
   if(!base)throw new Error('GigaChat ещё не настроен: добавьте адрес backend в config.js.');
-  const response=await fetch(base+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:q,history:chatHistory.slice(-10)})});
-  const data=await response.json();
-  if(!response.ok)throw new Error(data.detail||'Не удалось получить ответ консультанта.');
-  pending.remove();const reply=String(data.reply||'Не удалось получить ответ.');addMessage(reply,'bot');
+
+  // On Render Free the service can sleep after inactivity. Wake it via GET
+  // and wait until the health endpoint confirms that the app is ready.
+  await waitForBackend(base,pending);
+
+  pending.textContent='Сервер доступен. Отправляю вопрос в GigaChat…';
+  const controller=new AbortController();
+  const timeout=setTimeout(()=>controller.abort(),95000);
+  let response;
+  try{
+   response=await fetch(base+'/api/chat',{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({message:q,history:chatHistory.slice(-10)}),
+    signal:controller.signal
+   });
+  }finally{
+   clearTimeout(timeout);
+  }
+
+  let data;
+  try{
+   data=await response.json();
+  }catch(parseError){
+   throw new Error('Сервер вернул некорректный ответ. Попробуйте повторить запрос.');
+  }
+  if(!response.ok)throw new Error(data.detail||('Ошибка сервера (HTTP '+response.status+').'));
+  pending.remove();
+  const reply=String(data.reply||'Не удалось получить ответ.');
+  addMessage(reply,'bot');
   chatHistory.push({role:'user',content:q},{role:'assistant',content:reply});
  }catch(error){
-  pending.remove();addMessage(error.message.includes('Failed to fetch')?'Не удалось связаться с сервером консультанта. Попробуйте позже или оставьте заявку через форму.':error.message,'bot');
- }finally{send.disabled=false;document.querySelector('#chat-text').focus()}
+  pending.remove();
+  let message=error&&error.message?error.message:'Не удалось получить ответ консультанта.';
+  if(error&&error.name==='AbortError'){
+   message='Истекло время ожидания ответа. Сервер или GigaChat отвечают слишком долго. Попробуйте отправить вопрос ещё раз.';
+  }else if(message.indexOf('Failed to fetch')>=0||message.indexOf('NetworkError')>=0){
+   message='Соединение с сервером прервалось. Возможно, Render перезапускается. Подождите около минуты и отправьте вопрос ещё раз.';
+  }
+  addMessage(message,'bot');
+ }finally{
+  send.disabled=false;
+  input.disabled=false;
+  input.focus();
+ }
 }
-document.querySelector('#chat-form').addEventListener('submit',e=>{e.preventDefault();const input=document.querySelector('#chat-text');const value=input.value;input.value='';sendChat(value)});
+document.querySelector('#chat-form').addEventListener('submit',e=>{
+ e.preventDefault();
+ const input=document.querySelector('#chat-text');
+ const value=input.value;
+ input.value='';
+ sendChat(value);
+});
 document.querySelectorAll('[data-question]').forEach(btn=>btn.addEventListener('click',()=>sendChat(btn.dataset.question)));
 
 document.querySelector('.menu-btn').addEventListener('click',()=>document.querySelector('.topbar').classList.toggle('nav-open'));

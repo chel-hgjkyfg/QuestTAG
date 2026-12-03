@@ -206,7 +206,7 @@ async function sendChat(question){
   // and wait until the health endpoint confirms that the app is ready.
   await waitForBackend(base,pending);
 
-  pending.textContent='Сервер доступен. Отправляю вопрос в GigaChat…';
+  pending.textContent='Готовлю ответ…';
   const controller=new AbortController();
   const timeout=setTimeout(()=>controller.abort(),95000);
   let response;
